@@ -1,139 +1,137 @@
 const express = require('express');
 const cors = require('cors');
-const { createProxyMiddleware } = require('http-proxy-middleware');
 const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Enable CORS for all routes
 app.use(cors());
-
-// Serve static files (for the web interface)
 app.use(express.static('public'));
-
-// Parse JSON bodies
 app.use(express.json());
 
-// Home page with proxy interface
 app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Proxy endpoint - fetches the requested URL and returns the content
-app.get('/proxy', async (req, res) => {
+// Asset proxy for images, CSS, JS
+app.get('/asset', async (req, res) => {
     const targetUrl = req.query.url;
-    
-    if (!targetUrl) {
-        return res.status(400).json({ error: 'URL parameter is required' });
-    }
+    if (!targetUrl) return res.status(400).send('URL required');
 
     try {
-        // Validate URL
-        const url = new URL(targetUrl);
-        
-        // Fetch the target URL
         const response = await fetch(targetUrl, {
             headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                'Accept': '*/*'
             }
         });
-
-        const contentType = response.headers.get('content-type');
-        
-        // Set appropriate headers
-        res.set('Content-Type', contentType || 'text/html');
-        res.set('Access-Control-Allow-Origin', '*');
-
-        // Get the response body
-        const body = await response.text();
-        
-        // Rewrite relative URLs to absolute URLs
-        const baseUrl = `${url.protocol}//${url.host}`;
-        let modifiedBody = body;
-        
-        // Rewrite href and src attributes to go through proxy
-        modifiedBody = modifiedBody.replace(/(href|src)="\//g, `$1="${baseUrl}/`);
-        modifiedBody = modifiedBody.replace(/(href|src)="(?!http|data:|javascript:|#|\/\/)/g, `$1="${baseUrl}/`);
-        
-        res.send(modifiedBody);
+        const contentType = response.headers.get('content-type') || 'application/octet-stream';
+        const buffer = await response.arrayBuffer();
+        res.set('Content-Type', contentType);
+        res.set('Cache-Control', 'public, max-age=86400');
+        res.send(Buffer.from(buffer));
     } catch (error) {
-        console.error('Proxy error:', error.message);
-        res.status(500).json({ error: 'Failed to fetch the URL: ' + error.message });
+        res.status(500).send('Failed to load asset');
     }
 });
 
-// Iframe-based proxy (loads site in iframe)
-app.get('/browse', (req, res) => {
+// Main browse endpoint
+app.get('/browse', async (req, res) => {
     const targetUrl = req.query.url;
-    
-    if (!targetUrl) {
-        return res.redirect('/');
-    }
+    if (!targetUrl) return res.redirect('/');
 
-    res.send(`
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <title>Web Proxy - Browsing</title>
-            <style>
-                * { margin: 0; padding: 0; box-sizing: border-box; }
-                body { font-family: Arial, sans-serif; }
-                .toolbar {
-                    background: #333;
-                    color: white;
-                    padding: 10px;
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                }
-                .toolbar input {
-                    flex: 1;
-                    padding: 8px;
-                    border: none;
-                    border-radius: 4px;
-                }
-                .toolbar button {
-                    padding: 8px 16px;
-                    background: #4CAF50;
-                    color: white;
-                    border: none;
-                    border-radius: 4px;
-                    cursor: pointer;
-                }
-                .toolbar a {
-                    color: white;
-                    text-decoration: none;
-                    padding: 8px 16px;
-                    background: #666;
-                    border-radius: 4px;
-                }
-                iframe {
-                    width: 100%;
-                    height: calc(100vh - 50px);
-                    border: none;
-                }
-            </style>
-        </head>
-        <body>
-            <div class="toolbar">
-                <a href="/">Home</a>
-                <input type="text" id="urlInput" value="${targetUrl}" placeholder="Enter URL...">
-                <button onclick="navigate()">Go</button>
-            </div>
-            <iframe src="/proxy?url=${encodeURIComponent(targetUrl)}" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
-            <script>
-                function navigate() {
-                    const url = document.getElementById('urlInput').value;
-                    window.location.href = '/browse?url=' + encodeURIComponent(url);
-                }
-                document.getElementById('urlInput').addEventListener('keypress', (e) => {
-                    if (e.key === 'Enter') navigate();
-                });
-            </script>
-        </body>
-        </html>
-    `);
+    try {
+        const url = new URL(targetUrl);
+        const baseUrl = `${url.protocol}//${url.host}`;
+        
+        const response = await fetch(targetUrl, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.5'
+            },
+            redirect: 'follow'
+        });
+
+        const contentType = response.headers.get('content-type') || 'text/html';
+        
+        // Non-HTML content - serve directly
+        if (!contentType.includes('text/html')) {
+            const buffer = await response.arrayBuffer();
+            res.set('Content-Type', contentType);
+            res.send(Buffer.from(buffer));
+            return;
+        }
+
+        let body = await response.text();
+        
+        // Rewrite URLs to go through proxy
+        // Handle href attributes
+        body = body.replace(/href=(["'])(?!\/\/|https?:|javascript:|mailto:|#|data:)\//g, `href=$1/browse?url=${encodeURIComponent(baseUrl)}/`);
+        body = body.replace(/href=(["'])(?!\/\/|https?:|javascript:|mailto:|#|data:|\/)([^"']+)/g, (match, quote, path) => {
+            return `href=${quote}/browse?url=${encodeURIComponent(baseUrl + '/' + path)}`;
+        });
+        body = body.replace(/href=(["'])(https?:\/\/[^"']+)/g, (match, quote, fullUrl) => {
+            return `href=${quote}/browse?url=${encodeURIComponent(fullUrl)}`;
+        });
+        body = body.replace(/href=(["'])\/\/([^"']+)/g, (match, quote, path) => {
+            return `href=${quote}/browse?url=${encodeURIComponent('https://' + path)}`;
+        });
+        
+        // Handle src attributes
+        body = body.replace(/src=(["'])(?!\/\/|https?:|data:)\//g, `src=$1/asset?url=${encodeURIComponent(baseUrl)}/`);
+        body = body.replace(/src=(["'])(?!\/\/|https?:|data:|\/)([^"']+)/g, (match, quote, path) => {
+            return `src=${quote}/asset?url=${encodeURIComponent(baseUrl + '/' + path)}`;
+        });
+        body = body.replace(/src=(["'])(https?:\/\/[^"']+)/g, (match, quote, fullUrl) => {
+            return `src=${quote}/asset?url=${encodeURIComponent(fullUrl)}`;
+        });
+        body = body.replace(/src=(["'])\/\/([^"']+)/g, (match, quote, path) => {
+            return `src=${quote}/asset?url=${encodeURIComponent('https://' + path)}`;
+        });
+        
+        // Handle action attributes (forms)
+        body = body.replace(/action=(["'])(?!\/\/|https?:)\//g, `action=$1/browse?url=${encodeURIComponent(baseUrl)}/`);
+        body = body.replace(/action=(["'])(https?:\/\/[^"']+)/g, (match, quote, fullUrl) => {
+            return `action=${quote}/browse?url=${encodeURIComponent(fullUrl)}`;
+        });
+
+        // Inject toolbar
+        const toolbar = `
+        <div id="proxy-toolbar" style="position:fixed;top:0;left:0;right:0;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);color:white;padding:10px 15px;display:flex;align-items:center;gap:10px;z-index:2147483647;font-family:Arial,sans-serif;box-shadow:0 2px 15px rgba(0,0,0,0.3);">
+            <a href="/" style="color:white;text-decoration:none;background:rgba(255,255,255,0.2);padding:8px 14px;border-radius:6px;font-size:14px;font-weight:bold;">🏠 Home</a>
+            <input type="text" id="proxy-url-input" value="${targetUrl}" style="flex:1;padding:10px 14px;border:none;border-radius:6px;font-size:14px;background:rgba(255,255,255,0.95);color:#333;" placeholder="Enter URL...">
+            <button onclick="window.location.href='/browse?url='+encodeURIComponent(document.getElementById('proxy-url-input').value)" style="padding:10px 20px;background:rgba(255,255,255,0.25);color:white;border:2px solid rgba(255,255,255,0.5);border-radius:6px;cursor:pointer;font-size:14px;font-weight:bold;">Go →</button>
+        </div>
+        <script>document.getElementById('proxy-url-input').addEventListener('keypress',function(e){if(e.key==='Enter')window.location.href='/browse?url='+encodeURIComponent(this.value);});</script>
+        <div style="height:60px;"></div>
+        `;
+        
+        if (body.includes('<body')) {
+            body = body.replace(/(<body[^>]*>)/i, '$1' + toolbar);
+        } else {
+            body = toolbar + body;
+        }
+        
+        res.set('Content-Type', 'text/html; charset=utf-8');
+        res.send(body);
+    } catch (error) {
+        console.error('Error:', error.message);
+        res.send(`
+            <!DOCTYPE html>
+            <html>
+            <head><title>Proxy Error</title></head>
+            <body style="font-family:Arial;padding:50px;text-align:center;background:linear-gradient(135deg,#667eea,#764ba2);min-height:100vh;margin:0;display:flex;align-items:center;justify-content:center;">
+                <div style="background:white;padding:40px;border-radius:15px;box-shadow:0 10px 40px rgba(0,0,0,0.2);max-width:500px;">
+                    <h1 style="color:#e74c3c;">⚠️ Error Loading Page</h1>
+                    <p style="color:#666;">Could not load: <strong>${targetUrl}</strong></p>
+                    <p style="color:#999;font-size:14px;">${error.message}</p>
+                    <a href="/" style="display:inline-block;margin-top:20px;padding:12px 24px;background:linear-gradient(135deg,#667eea,#764ba2);color:white;text-decoration:none;border-radius:8px;">Go Home</a>
+                </div>
+            </body>
+            </html>
+        `);
+    }
 });
 
 app.listen(PORT, () => {
